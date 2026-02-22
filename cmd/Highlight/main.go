@@ -23,8 +23,8 @@ import (
 )
 
 const (
-	highlightName    = "highlight"
-	highlightPalette = ":highlight bg=#ffff00\n"
+	highlightName    = "h"
+	highlightPalette = ":h bg=#ffff00\n"
 )
 
 func main() {
