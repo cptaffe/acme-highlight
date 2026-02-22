@@ -22,7 +22,10 @@ import (
 	"github.com/cptaffe/acme-styles/layer"
 )
 
-const highlightName = "highlight"
+const (
+	highlightName    = "highlight"
+	highlightPalette = ":highlight bg=#ffff00\n"
+)
 
 func main() {
 	idStr := os.Getenv("winid")
@@ -58,7 +61,7 @@ func main() {
 		log.Fatalf("read layer entries: %v", err)
 	}
 
-	if err := sl.Apply(toggle(current, q0, q1)); err != nil {
+	if err := write(sl, toggle(current, q0, q1)); err != nil {
 		log.Fatalf("apply highlight: %v", err)
 	}
 }
@@ -102,6 +105,22 @@ func readEntries(sl *layer.StyleLayer) ([]layer.Entry, error) {
 		entries = append(entries, layer.Entry{Name: fields[2], Start: start, End: start + length})
 	}
 	return entries, nil
+}
+
+// write sends entries to the layer with the inline palette definition so the
+// compositor knows how to colour the runs.  An empty entry list clears the
+// layer instead of sending a palette-only write.
+func write(sl *layer.StyleLayer, entries []layer.Entry) error {
+	if len(entries) == 0 {
+		sl.Clear()
+		return nil
+	}
+	var sb strings.Builder
+	sb.WriteString(highlightPalette)
+	for _, e := range entries {
+		fmt.Fprintf(&sb, "%d %d %s\n", e.Start, e.End-e.Start, e.Name)
+	}
+	return sl.Write(sb.String())
 }
 
 // toggle computes the symmetric difference of current with the interval
