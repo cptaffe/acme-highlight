@@ -24,7 +24,7 @@ import (
 
 const (
 	highlightName    = "highlight"
-	highlightPalette = ":highlight bg=#ffff00\n"
+	highlightPalette = ":highlight fg=#000000 bg=#FFFF00\n" // same as ~/lib/acme/styles
 )
 
 func main() {
