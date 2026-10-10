@@ -2,48 +2,80 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
+
+	"highlight/anchor"
 
 	"9fans.net/go/plan9"
 	"9fans.net/go/plan9/srv9p"
-	"highlight/anchor"
 )
-
-// File-type constants encoded into Qid.Path.
-const (
-	ftRoot      = 0
-	ftWinDir    = 1
-	ftAddr      = 2
-	ftHighlight = 3
-)
-
-func makePath(ft, winID int) uint64 {
-	return (uint64(ft) << 48) | uint64(winID)
-}
-
-func isDir(ft int) bool { return ft == ftRoot || ft == ftWinDir }
 
 // ---- server ----
 
 // hlServer holds all per-window state for the 9P service.
+//
+// The file tree mirrors the window map:
+//
+//	<winid>/
+//	├── addr       write "q0 q1" to scope the next highlight open
+//	└── highlight  anchor list
 type hlServer struct {
+	tree *srv9p.Tree
+	uid  string
+
 	mu      sync.RWMutex
 	windows map[int]*winState
+	files   map[int]*winFiles
 }
 
+// winFiles are a window's files in the tree, kept for removal.
+type winFiles struct {
+	dir, addr, highlight *srv9p.File
+}
+
+// hlFile is the File.Aux of every file in a window directory.
+type hlFile struct {
+	ft    int
+	winID int
+}
+
+// File types of hlFile.
+const (
+	ftAddr = iota
+	ftHighlight
+)
+
 func newHLServer() *hlServer {
-	return &hlServer{windows: make(map[int]*winState)}
+	uid := cmp.Or(os.Getenv("USER"), "none")
+	return &hlServer{
+		tree:    srv9p.NewTree(uid, uid, 0555, nil),
+		uid:     uid,
+		windows: make(map[int]*winState),
+		files:   make(map[int]*winFiles),
+	}
 }
 
 func (s *hlServer) addWin(id int) *winState {
 	ws := newWinState(id)
+	dir, err := s.tree.Root.Create(strconv.Itoa(id), s.uid, plan9.DMDIR|0555, nil)
+	if err != nil {
+		// A window ID acme reused before we saw its del: keep the files.
+		s.mu.Lock()
+		s.windows[id] = ws
+		s.mu.Unlock()
+		return ws
+	}
+	addr, _ := dir.Create("addr", s.uid, 0222, &hlFile{ftAddr, id})
+	hl, _ := dir.Create("highlight", s.uid, 0666, &hlFile{ftHighlight, id})
 	s.mu.Lock()
 	s.windows[id] = ws
+	s.files[id] = &winFiles{dir, addr, hl}
 	s.mu.Unlock()
 	return ws
 }
@@ -58,22 +90,19 @@ func (s *hlServer) getWin(id int) *winState {
 func (s *hlServer) delWin(id int) {
 	s.mu.Lock()
 	delete(s.windows, id)
+	wf := s.files[id]
+	delete(s.files, id)
 	s.mu.Unlock()
-}
-
-func (s *hlServer) winIDs() []int {
-	s.mu.RLock()
-	ids := make([]int, 0, len(s.windows))
-	for id := range s.windows {
-		ids = append(ids, id)
+	if wf != nil {
+		wf.addr.Remove()
+		wf.highlight.Remove()
+		wf.dir.Remove()
 	}
-	s.mu.RUnlock()
-	return ids
 }
 
 // ---- 9P ----
 
-// fidAux holds per-fid state.
+// fidAux holds per-fid state, set at open.
 type fidAux struct {
 	ft    int
 	winID int
@@ -85,126 +114,28 @@ type fidAux struct {
 	addrQ0, addrQ1 int
 }
 
-func makeQID(ft, winID int) plan9.Qid {
-	qt := uint8(plan9.QTFILE)
-	if isDir(ft) {
-		qt = plan9.QTDIR
-	}
-	return plan9.Qid{Type: qt, Path: makePath(ft, winID)}
-}
-
-func makeDir(ft, winID int) plan9.Dir {
-	now := uint32(time.Now().Unix())
-	var name string
-	var mode plan9.Perm
-	if isDir(ft) {
-		mode = plan9.DMDIR | 0555
-	}
-	switch ft {
-	case ftRoot:
-		name = "/"
-	case ftWinDir:
-		name = strconv.Itoa(winID)
-	case ftAddr:
-		name = "addr"
-		mode = 0222
-	case ftHighlight:
-		name = "highlight"
-		mode = 0666
-	}
-	return plan9.Dir{
-		Qid:   makeQID(ft, winID),
-		Mode:  mode,
-		Atime: now, Mtime: now,
-		Name: name,
-		Uid:  "none", Gid: "none", Muid: "none",
-	}
-}
-
 // buildSrv9p constructs the srv9p.Server that implements the filesystem.
+// The tree handles attach, walk, stat, and directory reads.
 func (s *hlServer) buildSrv9p() *srv9p.Server {
 	return &srv9p.Server{
-		Attach: func(_ context.Context, fid, _ *srv9p.Fid, _, _ string) (plan9.Qid, error) {
-			qid := makeQID(ftRoot, 0)
-			fid.SetAux(&fidAux{ft: ftRoot})
-			fid.SetQid(qid)
-			return qid, nil
-		},
-		Walk:  s.srvWalk,
+		Tree:  s.tree,
 		Open:  s.srvOpen,
 		Read:  s.srvRead,
 		Write: s.srvWrite,
-		Stat: func(_ context.Context, fid *srv9p.Fid) (*plan9.Dir, error) {
-			a := fid.Aux().(*fidAux)
-			d := makeDir(a.ft, a.winID)
-			return &d, nil
-		},
 		Clunk: s.srvClunk,
 	}
 }
 
-func (s *hlServer) srvWalk(_ context.Context, fid, newfid *srv9p.Fid, names []string) ([]plan9.Qid, error) {
-	a := fid.Aux().(*fidAux)
-
-	if len(names) == 0 {
-		newA := *a
-		newfid.SetAux(&newA)
-		return nil, nil
-	}
-
-	curFt, curWin := a.ft, a.winID
-	var qids []plan9.Qid
-	for i, name := range names {
-		nft, nwin, err := walkStep(s, curFt, curWin, name)
-		if err != nil {
-			if i == 0 {
-				return nil, err
-			}
-			break
-		}
-		qids = append(qids, makeQID(nft, nwin))
-		curFt, curWin = nft, nwin
-	}
-	newfid.SetAux(&fidAux{ft: curFt, winID: curWin})
-	newfid.SetQid(makeQID(curFt, curWin))
-	return qids, nil
-}
-
-func walkStep(s *hlServer, ft, winID int, name string) (int, int, error) {
-	if name == ".." {
-		if ft == ftWinDir {
-			return ftRoot, 0, nil
-		}
-		return ftRoot, 0, nil
-	}
-	switch ft {
-	case ftRoot:
-		id, err := strconv.Atoi(name)
-		if err != nil || s.getWin(id) == nil {
-			return 0, 0, fmt.Errorf("no such file")
-		}
-		return ftWinDir, id, nil
-	case ftWinDir:
-		switch name {
-		case "addr":
-			return ftAddr, winID, nil
-		case "highlight":
-			return ftHighlight, winID, nil
-		}
-		return 0, 0, fmt.Errorf("no such file")
-	default:
-		return 0, 0, fmt.Errorf("not a directory")
-	}
-}
-
 func (s *hlServer) srvOpen(_ context.Context, fid *srv9p.Fid, mode uint8) error {
-	a := fid.Aux().(*fidAux)
+	f, ok := fid.File().Aux.(*hlFile)
+	if !ok {
+		return nil // a directory
+	}
+	a := &fidAux{ft: f.ft, winID: f.winID}
+	fid.SetAux(a)
 	m := mode & 3
 
 	switch a.ft {
-	case ftRoot, ftWinDir:
-		a.rbuf = s.buildDirListing(a.ft, a.winID)
-
 	case ftAddr:
 		if m != plan9.OWRITE {
 			return fmt.Errorf("addr is write-only")
@@ -257,35 +188,19 @@ func (s *hlServer) srvOpen(_ context.Context, fid *srv9p.Fid, mode uint8) error 
 	return nil
 }
 
-func (s *hlServer) buildDirListing(ft, winID int) []byte {
-	var dirs []plan9.Dir
-	switch ft {
-	case ftRoot:
-		for _, id := range s.winIDs() {
-			dirs = append(dirs, makeDir(ftWinDir, id))
-		}
-	case ftWinDir:
-		dirs = append(dirs,
-			makeDir(ftAddr, winID),
-			makeDir(ftHighlight, winID),
-		)
-	}
-	var buf []byte
-	for _, d := range dirs {
-		if b, err := d.Bytes(); err == nil {
-			buf = append(buf, b...)
-		}
-	}
-	return buf
-}
-
 func (s *hlServer) srvRead(_ context.Context, fid *srv9p.Fid, data []byte, offset int64) (int, error) {
-	a := fid.Aux().(*fidAux)
+	a, ok := fid.Aux().(*fidAux)
+	if !ok {
+		return 0, fmt.Errorf("not readable")
+	}
 	return fid.ReadBytes(data, offset, a.rbuf)
 }
 
 func (s *hlServer) srvWrite(_ context.Context, fid *srv9p.Fid, data []byte, offset int64) (int, error) {
-	a := fid.Aux().(*fidAux)
+	a, ok := fid.Aux().(*fidAux)
+	if !ok {
+		return 0, fmt.Errorf("not writable")
+	}
 	n := len(data)
 
 	switch a.ft {
@@ -361,5 +276,3 @@ func (s *hlServer) srvClunk(fid *srv9p.Fid) {
 		}
 	})
 }
-
-

@@ -17,3 +17,5 @@ require (
 replace 9fans.net/go => ../9fans-go
 
 replace github.com/cptaffe/acme-styles => ../acme-styles
+
+replace github.com/cptaffe/p9srv => ../p9srv
