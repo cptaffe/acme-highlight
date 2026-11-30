@@ -83,6 +83,10 @@ func runWindow(ctx context.Context, ws *winState, watcher *watch.WinWatcher) {
 	timer.Stop()
 	pending := false
 
+	// The window's body and seq, as its events have built them.
+	var body []byte
+	var seq int
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -105,12 +109,15 @@ func runWindow(ctx context.Context, ws *winState, watcher *watch.WinWatcher) {
 			}
 			switch e := event.(type) {
 			case watch.EditEvent:
+				watch.Apply(&body, e.Edit)
+				seq = e.Seq
 				adjustAnchors(ws.anchors, e)
 				if !pending {
 					timer.Reset(debounceDuration)
 					pending = true
 				}
 			case watch.GetEvent:
+				body, seq = e.Body, e.Seq
 				markAllUnresolved(ws.anchors)
 				if !pending {
 					timer.Reset(debounceDuration)
@@ -128,8 +135,6 @@ func runWindow(ctx context.Context, ws *winState, watcher *watch.WinWatcher) {
 			if sl == nil {
 				continue
 			}
-			body := watcher.Body()
-			seq := watcher.Seq()
 			if err := doSync(ws, sl, body, seq); err != nil {
 				if errors.Is(err, layer.ErrSeqMismatch) {
 					log.Debug("seq mismatch on sync, will retry")
