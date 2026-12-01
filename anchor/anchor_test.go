@@ -248,3 +248,12 @@ func TestFromURL_RoundTrip(t *testing.T) {
 		t.Errorf("round-trip mismatch: want %+v, got %+v", a, got)
 	}
 }
+
+func TestResolve_ChangedContext_Fails(t *testing.T) {
+	// The text is still there, once, but its prefix is not.
+	body := []byte("slow brown fox")
+	a := Anchor{Style: "h", Prefix: "quick ", TextStart: "brown fox"}
+	if Resolve(body, &a) {
+		t.Errorf("resolved at %d,%d with its context gone", a.Q0, a.Q1)
+	}
+}

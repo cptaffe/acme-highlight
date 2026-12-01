@@ -132,43 +132,16 @@ func decodePositional(style, rest string) (Anchor, bool) {
 	return Anchor{}, false
 }
 
-// Resolve attempts to locate the anchor in body by searching for
-// prefix + textStart [+ textEnd] + suffix.  On success it sets Q0, Q1, and
-// Resolved, and returns true.  On failure it returns false without modifying
-// the anchor.
-//
-// The strategy is to try progressively shorter prefix/suffix context until a
-// unique match is found.  If even a context-free search yields multiple
-// matches, the anchor remains unresolved.
+// Resolve locates the anchor in body as a W3C text fragment is matched:
+// prefix + textStart [+ textEnd] + suffix must occur exactly once.  On success
+// it sets Q0, Q1, and Resolved, and returns true.  Otherwise, as when the text
+// or its context has changed, it returns false without modifying the anchor.
 func Resolve(body []byte, a *Anchor) bool {
-	runes := []rune(string(body))
-	prefixRunes := []rune(a.Prefix)
-	suffixRunes := []rune(a.Suffix)
-
-	pLen := len(prefixRunes)
-	sLen := len(suffixRunes)
-
-	for {
-		prefix := string(prefixRunes[len(prefixRunes)-pLen:])
-		suffix := string(suffixRunes[:sLen])
-
-		if q0, q1, ok := findUniqueMatch(runes, prefix, a.TextStart, a.TextEnd, suffix); ok {
-			a.Q0, a.Q1, a.Resolved = q0, q1, true
-			return true
-		}
-
-		if pLen == 0 && sLen == 0 {
-			return false
-		}
-		// Alternate: shrink the longer side (prefix-first when equal).
-		if pLen >= sLen && pLen > 0 {
-			pLen--
-		} else if sLen > 0 {
-			sLen--
-		} else {
-			pLen--
-		}
+	q0, q1, ok := findUniqueMatch([]rune(string(body)), a.Prefix, a.TextStart, a.TextEnd, a.Suffix)
+	if ok {
+		a.Q0, a.Q1, a.Resolved = q0, q1, true
 	}
+	return ok
 }
 
 // findUniqueMatch returns (q0, q1, true) if there is exactly one occurrence
