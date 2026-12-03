@@ -21,7 +21,7 @@ import (
 
 // Anchor represents one highlight span.
 type Anchor struct {
-	Style     string // acme-styles palette name, e.g. "h"
+	Style     string // the name of its spans, e.g. "h"
 	Prefix    string // context before the match (unescaped)
 	TextStart string // first (or only) part of the highlighted text (unescaped)
 	TextEnd   string // last part for long spans; empty for short spans (unescaped)

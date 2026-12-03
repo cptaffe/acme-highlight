@@ -3,20 +3,17 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 
-	"highlight/anchor"
 	"github.com/cptaffe/acme-styles/layer"
 	"github.com/cptaffe/acme-styles/logger"
 	"github.com/cptaffe/acme-styles/watch"
 	"go.uber.org/zap"
+	"highlight/anchor"
 )
 
 const (
 	highlightStyle   = "highlight"
-	highlightPalette = ":highlight fg=#000000 bg=#FFFF00\n"
 	contextRadius    = 32 // runes of context on each side
 	shortSpanMax     = 64 // spans ≤ this: textStart = full text
 	textEndLen       = 16 // runes used for textStart/textEnd of long spans
@@ -164,12 +161,7 @@ func doSync(ws *winState, sl *layer.StyleLayer, body []byte, seq int) error {
 		return nil
 	}
 
-	var sb strings.Builder
-	sb.WriteString(highlightPalette)
-	for _, e := range entries {
-		fmt.Fprintf(&sb, "%d %d %s\n", e.Start, e.End-e.Start, e.Name)
-	}
-	return sl.WriteWithSeq(seq, sb.String())
+	return sl.Apply(seq, entries)
 }
 
 // buildEntries converts resolved anchors to layer.Entry values.
